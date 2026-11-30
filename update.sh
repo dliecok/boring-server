@@ -4,18 +4,23 @@
 set -u
 
 DIR="$HOME/miserver"
+RUN="$DIR/run"
 LOG="$DIR/update.log"
 TMP="$DIR/config.tmp.json"
 OUT="$DIR/custom-config.json"
+PROGRESS_FILE="$RUN/updater.progress"
+DONE_FILE="$RUN/updater.done"
+mkdir -p "$RUN"
 
-cd "$DIR" || exit 1
+cd "$DIR" || { echo 1 > "$DONE_FILE"; exit 1; }
+rm -f "$DONE_FILE"
 echo "[$(date '+%F %T')] 开始更新" >> "$LOG"
 
 # workers 和 timeout 可用环境变量覆盖，默认适合手机
 WORKERS="${WORKERS:-8}"
 TIMEOUT="${TIMEOUT:-12}"
 
-if python generate_custom_config.py --workers "$WORKERS" --timeout "$TIMEOUT" --output "$TMP" >> "$LOG" 2>&1; then
+if python generate_custom_config.py --workers "$WORKERS" --timeout "$TIMEOUT" --output "$TMP" --progress-file "$PROGRESS_FILE" >> "$LOG" 2>&1; then
     # 校验 JSON 合法且频道数合理，避免源站异常生成空配置
     COUNT=$(python -c "
 import json,sys
@@ -42,3 +47,6 @@ fi
 if [ -f "$LOG" ]; then
     tail -n 500 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"
 fi
+
+# 结束标记：progress -f 据此退出刷新
+echo 1 > "$DONE_FILE"

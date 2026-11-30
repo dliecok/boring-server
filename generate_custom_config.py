@@ -18,7 +18,7 @@ import re
 import sys
 import time
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote, urljoin, urlparse
@@ -600,6 +600,10 @@ def main() -> int:
         action="store_true",
         help="省流量模式：只验证 playlist 可达，不下载视频分片（适合手机/Termux 定时更新）",
     )
+    parser.add_argument(
+        "--progress-file", default="",
+        help="进度文件路径，实时写入 '已完成 总数'，供外部渲染进度条",
+    )
     args = parser.parse_args()
 
     targets: List[str] = CCTV_KEYS + WEISH_KEYS + list(SPECIAL_TARGETS)
@@ -650,9 +654,41 @@ def main() -> int:
     jobs: List[Tuple[str, Dict[str, Any]]] = [
         (key, item) for key, items in candidates.items() for item in items
     ]
-    log(f"[检测] 共 {len(jobs)} 条候选线路")
-    with ThreadPoolExecutor(max_workers=args.workers) as executor:
-        latencies = list(executor.map(lambda job: probe(job[1], args.timeout, job[0], args.quick), jobs))
+    total_jobs = len(jobs)
+    log(f"[检测] 共 {total_jobs} 条候选线路")
+
+    progress_file = args.progress_file
+
+    def write_progress(done: int) -> None:
+        """把进度写到状态文件，供 svc-updater.sh 渲染进度条。"""
+        if not progress_file:
+            return
+        try:
+            Path(progress_file).write_text(f"{done} {total_jobs}\n", encoding="utf-8")
+        except OSError:
+            pass
+
+    write_progress(0)
+    latencies: List[Optional[Tuple[float, str, Optional[float]]]] = [None] * total_jobs
+    if total_jobs:
+        with ThreadPoolExecutor(max_workers=args.workers) as executor:
+            future_to_index = {
+                executor.submit(probe, item, args.timeout, key, args.quick): index
+                for index, (key, item) in enumerate(jobs)
+            }
+            finished = 0
+            for future in as_completed(future_to_index):
+                index = future_to_index[future]
+                try:
+                    latencies[index] = future.result()
+                except Exception:  # noqa: BLE001
+                    latencies[index] = None
+                finished += 1
+                if finished % 5 == 0 or finished == total_jobs:
+                    write_progress(finished)
+                    log(f"[进度] {finished * 100 // total_jobs}% ({finished}/{total_jobs})")
+    else:
+        write_progress(0)
 
     alive: Dict[str, List[Tuple[Dict[str, Any], float]]] = {key: [] for key in targets}
     for (key, item), result in zip(jobs, latencies):
